@@ -7304,7 +7304,12 @@ pub fn check_facts(facts: &[Tuple], text: &Rows) -> Result<FactsChecked, String>
             return Err("a fact with a bad tag".into());
         }
         match tg.0 {
-            TAG_RULE => rules.entry(t[1]).or_default().push(t),
+            TAG_RULE => {
+                let v = rules.entry(t[1]).or_default();
+                if !v.contains(&t) {
+                    v.push(t);
+                }
+            }
             TAG_TERM | TAG_LVL | TAG_LIST | TAG_DECL | TAG_KEY | TAG_INFO => {
                 if let Some(old) = by.insert((tg.0, t[1]), t) {
                     if old != t {
@@ -7360,6 +7365,10 @@ pub fn check_facts(facts: &[Tuple], text: &Rows) -> Result<FactsChecked, String>
         if d.unfold == 1 && d.kind != 3 && row[4] != (0, 0) {
             let v = d.value.ok_or_else(|| format!("the {name} unfolds and the text has no value"))?;
             stack.push((row[4], v));
+        } else if d.unfold == 0 && d.kind == 4 && row[4] != (0, 0) {
+            // An opaque constant's value is typed by its own unit and never
+            // unfolded; the text (like the environment's source) keeps none, so
+            // there is nothing to compare it with: only its type is the claim.
         } else if d.unfold == 0 && row[4] != (0, 0) {
             return Err(format!("the {name} has a value and does not unfold"));
         }

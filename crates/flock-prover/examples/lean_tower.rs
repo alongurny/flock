@@ -647,6 +647,11 @@ pub fn main() {
         return;
     }
     let num = |i: usize| a[i].parse::<usize>().unwrap();
+    // LEAN_FROM / LEAN_TO: the part of 0..count a pass handles (default all).
+    let range_env = |count: usize| -> (usize, usize) {
+        let g = |k: &str, d: usize| std::env::var(k).ok().and_then(|x| x.parse().ok()).unwrap_or(d);
+        (g("LEAN_FROM", 0), g("LEAN_TO", count).min(count))
+    };
     let (n, out) = (num(1), a[2].clone());
     let t0 = Instant::now();
     match a[0].as_str() {
@@ -654,7 +659,8 @@ pub fn main() {
             // Each batch's requests to the shared side, at this nu: the
             // shared side's counts read them, and a row's id depends on nu.
             let g: Rows = read(format!("{out}/cone.bin"));
-            for k in 0..n {
+            let (lo, hi) = range_env(n);
+            for k in lo..hi {
                 let b: Rows = read(format!("{out}/b{k}.bin"));
                 let (_, asks) =
                     LeanCircuit::build_side(&g, &b, Side::Batch, batch_base(k), &HashMap::new())
@@ -709,7 +715,8 @@ pub fn main() {
             let mut text = String::new();
             let mut nu = None;
             let mut bits: Vec<usize> = Vec::new();
-            for side in 0..=n {
+            let (lo, hi) = range_env(n + 1);
+            for side in lo..hi {
                 let c = build(side, n, &out);
                 assert!(
                     nu.is_none_or(|x| x == c.nu),
@@ -731,9 +738,45 @@ pub fn main() {
                 );
                 text.push_str(&format!("{side}\t{}\n", counts.join("\t")));
             }
-            fs::write(census_path(&out), format!("{}\n{text}", nu.unwrap())).unwrap();
+            let bits: Vec<String> = bits.iter().map(usize::to_string).collect();
+            if (lo, hi) != (0, n + 1) {
+                // A part of the census (LEAN_FROM..LEAN_TO); `census-merge` joins the parts.
+                fs::write(
+                    format!("{out}/census.part-{lo}"),
+                    format!("{}\n{}\n{text}", nu.unwrap(), bits.join("\t")),
+                )
+                .unwrap();
+            } else {
+                fs::write(census_path(&out), format!("{}\n{text}", nu.unwrap())).unwrap();
+                fs::write(bits_path(&out), bits.join("\t") + "\n").unwrap();
+            }
+        }
+        "census-merge" => {
+            let mut parts: Vec<(usize, String)> = fs::read_dir(&out)
+                .unwrap()
+                .flatten()
+                .filter_map(|e| {
+                    let name = e.file_name().to_string_lossy().to_string();
+                    let lo = name.strip_prefix("census.part-")?.parse().ok()?;
+                    Some((lo, fs::read_to_string(e.path()).unwrap()))
+                })
+                .collect();
+            parts.sort();
+            let (mut nu, mut text, mut bits): (String, String, Vec<usize>) = Default::default();
+            for (_, t) in &parts {
+                let mut l = t.splitn(3, '\n');
+                nu = l.next().unwrap().to_string();
+                let b: Vec<usize> = l.next().unwrap().split('\t').filter_map(|x| x.parse().ok()).collect();
+                bits.resize(bits.len().max(b.len()), 0);
+                for (x, y) in bits.iter_mut().zip(b) {
+                    *x = (*x).max(y);
+                }
+                text.push_str(l.next().unwrap());
+            }
+            fs::write(census_path(&out), format!("{nu}\n{text}")).unwrap();
             let bits: Vec<String> = bits.iter().map(usize::to_string).collect();
             fs::write(bits_path(&out), bits.join("\t") + "\n").unwrap();
+            eprintln!("merged {} parts", parts.len());
         }
         "shared" => {
             // The shared side's chunks, kept on disk: every leaf holds a
