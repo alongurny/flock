@@ -5671,12 +5671,14 @@ pub struct Arith {
 pub const PRIM_BOOL_TRUE: u64 = 18;
 pub const PRIM_BOOL_FALSE: u64 = 19;
 
-/// How rows name a literal: the first eight bytes of the BLAKE3 hash of
-/// its little-endian bytes without trailing zeros.
+/// How rows name a literal: the first eight bytes of the SHA3-256 hash of
+/// its little-endian bytes without trailing zeros, as cas-lean names it
+/// (cas `lean/examples/lean_dump.rs`, `lean/src/hash.rs`).
 pub fn lit_hash(v: u64) -> u64 {
+    use sha3::{Digest, Sha3_256};
     let b = v.to_le_bytes();
     let n = 8 - v.leading_zeros() as usize / 8;
-    u64::from_le_bytes(blake3::hash(&b[..n]).as_bytes()[..8].try_into().unwrap())
+    u64::from_le_bytes(Sha3_256::digest(&b[..n])[..8].try_into().unwrap())
 }
 
 /// What Lean's kernel gives for the operation (type_checker.cpp
