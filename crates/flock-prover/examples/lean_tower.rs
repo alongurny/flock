@@ -904,7 +904,9 @@ pub fn main() {
                     .collect();
                 plan.push(leaf);
             }
-            if plan.len() % 2 == 1 {
+            // Six at least and even, as for the rare leaves below: a small
+            // cone (one line, 1 + 1 = 2) has fewer leaves than that.
+            while plan.len() % 2 == 1 || plan.len() < 6 {
                 plan.push(vec![None; profile.slots.len()]);
             }
             let n_common = plan.len();
@@ -1214,6 +1216,9 @@ pub fn main() {
                 // leaves (another leaf circuit) in one of their own.
                 let n_common = if a[0] == "run" { n_common } else { words.len() };
                 let k = n_common / 2;
+                // Fewer segments for a small cone, so that each has six
+                // leaves at least (three pairs).
+                let s_n = s_n.min(k / 3).max(1);
                 let mut bounds: Vec<(usize, usize)> = (0..s_n)
                     .map(|s| (2 * (s * k / s_n), 2 * ((s + 1) * k / s_n)))
                     .collect();
