@@ -297,8 +297,10 @@ pub fn prove_lean_segment_keyed(
     );
     let mut leaf_prove_ms = t.elapsed().as_secs_f64() * 1e3;
     progress(&format!("leaf 0: {leaf_prove_ms:.0} ms"));
-    // Leaf 0's shape owns the lane's tables; its witness and proof drop
-    // here, and first-level node 0 proves it again at the end.
+    // Leaf 0's shape owns the lane's tables. In a segment of two pairs
+    // its proof is held for first-level node 0 (the memory is small);
+    // otherwise its witness and proof drop here, and first-level node 0
+    // proves it again at the end.
     let shape0 = leaf0.built.shape.clone();
     let gate0 = piece0
         .tower_gate()
@@ -313,9 +315,13 @@ pub fn prove_lean_segment_keyed(
     drop(u);
     let leaf_full_height = leaf0.full_height;
     let leaf_m = leaf0.commitment.params.m;
-    drop(leaf0);
+    let mut held0 = if n == 4 { Some(leaf0) } else { None };
     drop(piece0);
-    progress("leaf 0's shape kept, its proof dropped");
+    progress(if held0.is_some() {
+        "leaf 0 held for its first-level node"
+    } else {
+        "leaf 0's shape kept, its proof dropped"
+    });
     let registry = &shape0.registry;
     let family = FlFamily {
         domain: LEAN_DOMAIN,
@@ -353,7 +359,11 @@ pub fn prove_lean_segment_keyed(
         };
         let l1 = build(2 * j + 1);
         progress(&format!("leaf {}", first + 2 * j + 1));
-        let l0: MixedInner = if j == 0 { build(0) } else { build(2 * j) };
+        let l0: MixedInner = if j == 0 {
+            held0.take().unwrap_or_else(|| build(0))
+        } else {
+            build(2 * j)
+        };
         progress(&format!("leaf {}", first + 2 * j));
         *leaf_prove_ms += t.elapsed().as_secs_f64() * 1e3;
         let f = build_first_level_core(
@@ -575,7 +585,9 @@ pub fn prove_lean_segment_keyed(
         ));
     }
     // ---- THE SAVED PROOF: the root and its VK, checked from bytes ----
-    let saved = base.as_ref().map(|b| {
+    // In a segment of two pairs the base is the root: the key names its
+    // circuit as both the base and the steady node.
+    let saved = Some(base.as_ref().unwrap_or(&root)).map(|b| {
         use super::lean_verify::{LeanSegmentProof, LeanVk, OuterVk, check_segment};
         use flock_core::circuit::recipe::CircuitRecipe;
         let tv = Instant::now();
@@ -611,7 +623,11 @@ pub fn prove_lean_segment_keyed(
             ),
             app_base: a,
             params: params.map(|p| super::lean_verify::LeanKeyParams {
-                leaves: if n == 6 { 6 } else { 8 },
+                leaves: match n {
+                    4 => 4,
+                    6 => 6,
+                    _ => 8,
+                },
                 body_extra: super::envelope::lean_body_extra(),
                 ..p
             }),
@@ -870,8 +886,8 @@ pub fn regenerate_lean_vk(
 ) -> Result<super::lean_verify::LeanVk, String> {
     use crate::lean_rows::{LeanCircuit, Profile, Rows, Side, leaf, set_mult_bits};
     let p = params;
-    if p.leaves != 6 && p.leaves != 8 {
-        return Err(format!("a key's depth class is 6 or 8 leaves, not {}", p.leaves));
+    if ![4, 6, 8].contains(&p.leaves) {
+        return Err(format!("a key's depth class is 4, 6 or 8 leaves, not {}", p.leaves));
     }
     if p.slots.is_empty() {
         return Err("a key's leaf has no slots".into());

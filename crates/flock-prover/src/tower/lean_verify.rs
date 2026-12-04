@@ -76,7 +76,8 @@ pub struct LeanVk {
 /// checker's tables (code) placed in `slots` (a table index per slot, each
 /// of `2^nu` rows) with the multiplicity widths `mult_bits`; the outer
 /// circuits follow from it, the envelope and `body_extra`, and from the
-/// segment's depth class: `leaves` is 6 (the root is the first spine node)
+/// segment's depth class: `leaves` is 4 (the root is the base node), 6 (the
+/// root is the first spine node)
 /// or 8 (it stands for any longer segment, whose root is the steady node).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LeanKeyParams {
@@ -468,8 +469,15 @@ fn verify_segment(
     m: &Material,
     s: &LeanSegmentProof,
 ) -> Result<SegmentClaim, String> {
-    if s.leaves < 6 || s.leaves % 2 != 0 {
-        return Err("a segment is a spine over at least three leaf pairs".into());
+    if s.leaves < 4 || s.leaves % 2 != 0 {
+        return Err("a segment is at least two leaf pairs".into());
+    }
+    // A key of two pairs (its base is its root) proves only segments of
+    // two pairs, and no other key does.
+    if let Some(p) = &vk.params {
+        if (p.leaves == 4) != (s.leaves == 4) {
+            return Err("the segment's depth is not its key's".into());
+        }
     }
     // (1) The root proof, against the steady circuit and its own tables.
     let st = &m.steady;

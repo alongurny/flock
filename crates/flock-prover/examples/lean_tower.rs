@@ -904,9 +904,9 @@ pub fn main() {
                     .collect();
                 plan.push(leaf);
             }
-            // Six at least and even, as for the rare leaves below: a small
+            // Four at least and even, as for the rare leaves below: a small
             // cone (one line, 1 + 1 = 2) has fewer leaves than that.
-            while plan.len() % 2 == 1 || plan.len() < 6 {
+            while plan.len() % 2 == 1 || plan.len() < 4 {
                 plan.push(vec![None; profile.slots.len()]);
             }
             let n_common = plan.len();
@@ -939,8 +939,8 @@ pub fn main() {
                     }
                     plan.push(leaf);
                 }
-                // Six at least: a segment of four leaves has no spine, so no saved proof.
-                while (plan.len() - n_common) % 2 == 1 || plan.len() - n_common < 6 {
+                // Four at least and even: two leaf pairs under a base node.
+                while (plan.len() - n_common) % 2 == 1 || plan.len() - n_common < 4 {
                     plan.push(vec![None; width]);
                 }
                 profiles.resize(plan.len(), rare_profile);
@@ -1216,9 +1216,9 @@ pub fn main() {
                 // leaves (another leaf circuit) in one of their own.
                 let n_common = if a[0] == "run" { n_common } else { words.len() };
                 let k = n_common / 2;
-                // Fewer segments for a small cone, so that each has six
-                // leaves at least (three pairs).
-                let s_n = s_n.min(k / 3).max(1);
+                // Fewer segments for a small cone, so that each has four
+                // leaves at least (two pairs).
+                let s_n = s_n.min(k / 2).max(1);
                 let mut bounds: Vec<(usize, usize)> = (0..s_n)
                     .map(|s| (2 * (s * k / s_n), 2 * ((s + 1) * k / s_n)))
                     .collect();
