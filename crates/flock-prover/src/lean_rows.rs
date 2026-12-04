@@ -6219,6 +6219,35 @@ impl Piece {
         Ok(t.elapsed().as_secs_f64() * 1e3)
     }
 
+    /// [`Self::verify`] against a given public segment: a leaf's words are
+    /// inputs, so a verifier that holds only the leaf's shape takes them
+    /// from the proof's carrier.
+    pub fn verify_with_public(
+        &self,
+        shared: Option<&SharedChallenges>,
+        label: &[u8],
+        public: &[F128],
+        commitment: &Commitment,
+        proof: &R1csProofCircuitMerged,
+    ) -> Result<f64, FlockVerifyError> {
+        let union = self.union();
+        let pcs = Self::pcs(&union);
+        if commitment.params != pcs {
+            return Err(FlockVerifyError::CircuitMismatch);
+        }
+        let circuit = self.circuit(shared);
+        if !circuit.check_public(public) {
+            return Err(FlockVerifyError::CircuitMismatch);
+        }
+        let t = Instant::now();
+        let mut ch = self.challenger(label);
+        let lcs = self.lincheck_circuits();
+        verify_ligerito_union_circuit(
+            &union, &circuit, public, &lcs, commitment, proof, &pcs, &mut ch,
+        )?;
+        Ok(t.elapsed().as_secs_f64() * 1e3)
+    }
+
     /// Fills, proves and verifies alone; `tamper` changes one witness word
     /// first (the proof must then fail).
     pub fn prove_and_verify(&self, tamper: bool) -> Result<Report, FlockVerifyError> {

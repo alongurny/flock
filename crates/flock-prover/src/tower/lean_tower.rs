@@ -223,13 +223,73 @@ pub fn segments_balanced(
     if segments.iter().any(|s| s.seed != seed) {
         return Err("a segment used other challenges".into());
     }
-    let st = crate::lean_rows::statement_product(&ch, &statement.chunk_words, &statement.keys)?
-        * crate::lean_rows::facts_product(&ch, &statement.facts);
-    let prims = crate::lean_rows::prims_product(&ch, &statement.prims)?;
-    let (arith, _) = crate::lean_rows::arith_product(&ch, &statement.arith)?;
-    let send = segments.iter().fold(prims * arith, |a, s| a * s.send);
+    let send = segments.iter().fold(F128::ONE, |a, s| a * s.send);
     let recv = segments.iter().fold(F128::ONE, |a, s| a * s.recv);
+    bus_balanced(&ch, send, recv, statement)
+}
+
+/// The shared bus over a whole cone, under challenges `ch`: the products
+/// of its open sides, `send` and `recv`, balance against the statement,
+/// Πsend · prims · arith = Πrecv · statement, and are not zero.
+pub(super) fn bus_balanced(
+    ch: &flock_core::circuit::bus::SharedChallenges,
+    send: F128,
+    recv: F128,
+    statement: &LeanStatement,
+) -> Result<bool, String> {
+    let st = crate::lean_rows::statement_product(ch, &statement.chunk_words, &statement.keys)?
+        * crate::lean_rows::facts_product(ch, &statement.facts);
+    let prims = crate::lean_rows::prims_product(ch, &statement.prims)?;
+    let (arith, _) = crate::lean_rows::arith_product(ch, &statement.arith)?;
+    let send = send * prims * arith;
     Ok(send != F128::ZERO && send == recv * st)
+}
+
+/// The root a cone proved flat draws its challenges from: it commits to
+/// every leaf's word, in order.
+pub fn lean_flat_root(words: &[[u8; 32]]) -> [u8; 32] {
+    let mut h = blake3::Hasher::new_derive_key("cas-lean flat cone v0");
+    h.update(&(words.len() as u64).to_le_bytes());
+    for w in words {
+        h.update(w);
+    }
+    *h.finalize().as_bytes()
+}
+
+/// **A cone proved flat**, without the recursion tower: every leaf proved
+/// on its own under the challenges of [`lean_flat_root`] of the leaves'
+/// words (from a first pass, [`leaf_word`]), and checked here once as a
+/// verifier would ([`super::lean_verify::verify_lean_bundle`] checks each
+/// natively and balances the bus over them). Not succinct, one proof per
+/// leaf, but a small cone is one or two leaves, where the tower's nodes
+/// would cost several times its leaves.
+pub fn prove_lean_flat(
+    words: &[[u8; 32]],
+    mut piece: impl FnMut(usize) -> Piece,
+    params: super::lean_verify::LeanKeyParams,
+    mut progress: impl FnMut(&str),
+) -> super::lean_verify::LeanFlat {
+    let root = lean_flat_root(words);
+    let ch = shared_challenges_from_root(&root);
+    let mut leaves = Vec::with_capacity(words.len());
+    for (i, word) in words.iter().enumerate() {
+        let p = piece(i);
+        let label = (i as u64).to_le_bytes();
+        let pp = p.prove(Some(&ch), &label, false);
+        let public = p.public();
+        assert_eq!(
+            lean_leaf_word(&public, &pp.commitment.cap),
+            *word,
+            "leaf {i}'s word from the first pass"
+        );
+        progress(&format!("leaf {i}: prove {:.0} ms", pp.prove_ms));
+        leaves.push(super::lean_verify::LeanFlatLeaf {
+            public,
+            proof: pp.proof,
+            commitment: pp.commitment,
+        });
+    }
+    super::lean_verify::LeanFlat { params, leaves }
 }
 
 /// One segment of a cone's tower: leaves `first .. first + words.len()`

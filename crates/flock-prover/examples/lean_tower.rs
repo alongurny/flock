@@ -905,8 +905,11 @@ pub fn main() {
                 plan.push(leaf);
             }
             // Four at least and even, as for the rare leaves below: a small
-            // cone (one line, 1 + 1 = 2) has fewer leaves than that.
-            while plan.len() % 2 == 1 || plan.len() < 4 {
+            // cone (one line, 1 + 1 = 2) has fewer leaves than that. A flat
+            // proof (LEAN_FLAT=1, one profile) has no tower to fill.
+            let flat = std::env::var_os("LEAN_FLAT").is_some();
+            assert!(!flat || rare_k == 0, "a flat proof keeps the rare rules in its leaves");
+            while !flat && (plan.len() % 2 == 1 || plan.len() < 4) {
                 plan.push(vec![None; profile.slots.len()]);
             }
             let n_common = plan.len();
@@ -1193,6 +1196,48 @@ pub fn main() {
                 trim();
                 p
             };
+            // ---- FLAT (LEAN_FLAT=1): no tower; every leaf proved on its
+            // own under the challenges of its words' root, checked natively
+            // by the verifier, the bus balanced over the leaves against the
+            // statement. For a small cone: a leaf or two. ----
+            if flat {
+                let t = Instant::now();
+                let params = LeanKeyParams {
+                    nu: profiles[0].nu,
+                    slots: profiles[0].slots.clone(),
+                    mult_bits: read_bits(&out),
+                    body_extra: 0,
+                    leaves: words.len() as u64,
+                };
+                let fl = flock_prover::tower::prove_lean_flat(&words, &mut make_piece, params, |line| {
+                    println!("flat: {line} ({:.0} s, {})", t1.elapsed().as_secs_f64(), rss())
+                });
+                let bundle = LeanBundle {
+                    statement: (&statement).into(),
+                    vks: Vec::new(),
+                    segments: Vec::new(),
+                    flat: Some(fl),
+                };
+                let bytes = bundle.to_bytes();
+                let back = LeanBundle::from_bytes(&bytes).expect("the bundle decodes");
+                let v = flock_prover::tower::lean_verify::verify_lean_bundle(&back, &[])
+                    .unwrap_or_else(|e| panic!("the flat bundle does not verify: {e}"));
+                let path = format!("{out}/cone-flat-{slots}-{}.bundle", words.len());
+                fs::write(&path, &bytes).unwrap();
+                println!(
+                    "bundle {path}: blake3:{}, {} bytes (flat, {} leaves)",
+                    hex(blake3::hash(&bytes).as_bytes()),
+                    bytes.len(),
+                    words.len()
+                );
+                println!(
+                    "THE CONE flat: {} leaves; proving {:.0} s; verify {:.1} ms",
+                    words.len(),
+                    t.elapsed().as_secs_f64(),
+                    v.verify_ms
+                );
+                return;
+            }
             // ---- IN SEGMENTS (LEAN_SEGMENTS=S): each segment a proof of
             // its own, kept on disk, so a run that is cut off resumes at
             // the first segment not yet proved; LEAN_SEGMENT=i proves only
@@ -1393,6 +1438,7 @@ pub fn main() {
                             statement: (&statement).into(),
                             vks: Vec::new(),
                             segments: Vec::new(),
+                            flat: None,
                         };
                         for (f, mut proof) in saved {
                             let i = bundle.vks.iter().position(|p| *p == f).unwrap_or_else(|| {

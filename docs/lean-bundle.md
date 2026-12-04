@@ -1,4 +1,4 @@
-# The Lean cone bundle, format 3
+# The Lean cone bundle, formats 3 and 4
 
 A **bundle** is one file that proves a Lean cone: the statement it proves, the
 fingerprints of the verification keys its proofs are checked against, and one
@@ -14,7 +14,9 @@ nothing else. Code: `crates/flock-prover/src/tower/lean_verify.rs`
 
 The file is the 16 bytes `cas-lean-bundle3` followed by the
 [bincode 1.3](https://docs.rs/bincode/1.3) encoding (its default
-configuration) of a `LeanBundle`:
+configuration) of a `LeanBundle` without its last field `flat` (a cone
+proved in segments), or the 16 bytes `cas-lean-bundle4` followed by the
+encoding of a whole `LeanBundle` (a cone proved flat, below):
 
 - integers are little-endian at fixed width; `usize` is 8 bytes;
 - a sequence (`Vec`, map) is a `u64` length and its elements;
@@ -120,6 +122,31 @@ base and spine circuits (wiring included). Segments must cover the leaves in
 order. Over all segments: the challenge root is the hash of the segments'
 roots, every segment drew its challenges from it, and the shared bus
 balances against the statement.
+
+## Flat bundles (format 4)
+
+A small cone is proved **flat**: no tower, no keys. `flat` holds the leaf
+circuit's parameters (`LeanKeyParams`: `nu`, one table index per slot,
+`mult_bits`; `body_extra` is 0 and `leaves` the leaf count) and every leaf's
+proof:
+
+```
+LeanFlat { params: LeanKeyParams, leaves: Vec<LeanFlatLeaf> }
+LeanFlatLeaf { public: Vec<F128>, proof: R1csProofCircuitMerged, commitment: Commitment }
+```
+
+`vks` and `segments` are empty. The verifier builds the leaf circuit from
+the parameters (as for a key's leaf), takes each leaf's word (its publics'
+digest chained with its commitment cap), and draws the bus challenges from
+`lean_flat_root` of the words (BLAKE3 in derive-key mode, context
+`cas-lean flat cone v0`, over the word count as a `u64` and the words in
+order). Each leaf `i` must then verify natively under those challenges,
+with label `i` as a little-endian `u64`, and the products of the bus's open
+sides over all leaves must balance against the statement as for segments.
+A flat proof is not succinct (one proof of about 620 KiB per leaf), but a
+cone of a few dozen chunks is one leaf: `cas-lean prove --succinct` uses it
+for cones under 1,000 declarations, where 1 + 1 = 2 takes 21 minutes on
+four cores in place of 1 h 42 min through the tower.
 
 ## What the declarations are
 

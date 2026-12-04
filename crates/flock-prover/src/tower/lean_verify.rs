@@ -38,7 +38,11 @@ use super::{
     DOMAIN, F128, FsChallenger, MixedProof,
     config::outer_union,
     lean_leaf::f128_digest,
-    lean_tower::{LeanStatement, SegmentClaim, lean_segments_root, segments_balanced},
+    lean_leaf::lean_leaf_word,
+    lean_tower::{
+        LeanStatement, SegmentClaim, bus_balanced, lean_flat_root, lean_segments_root,
+        segments_balanced,
+    },
     node::{digest_f128, entry_live},
     verify::{AccLayout, reassemble_named},
 };
@@ -245,7 +249,7 @@ impl LeanStatementWire {
 }
 
 /// A whole cone's proof: what it proves, the verification keys, and one
-/// root proof per segment.
+/// root proof per segment; or, for a small cone, its leaves proved flat.
 #[derive(Clone, Serialize, Deserialize)]
 pub struct LeanBundle {
     pub statement: LeanStatementWire,
@@ -254,13 +258,55 @@ pub struct LeanBundle {
     /// in a file of its own: [`LeanVk::to_bytes`]).
     pub vks: Vec<[u8; 32]>,
     pub segments: Vec<LeanSegmentProof>,
+    /// A cone proved flat (no segments, no keys): format 4.
+    pub flat: Option<LeanFlat>,
 }
 
-const BUNDLE_MAGIC: &[u8; 16] = b"cas-lean-bundle3";
+/// One leaf of a flat proof: its publics, commitment and proof.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct LeanFlatLeaf {
+    pub public: Vec<F128>,
+    pub proof: flock_core::proof::R1csProofCircuitMerged,
+    pub commitment: Commitment,
+}
+
+/// A cone proved flat ([`super::lean_tower::prove_lean_flat`]): the leaf
+/// circuit's parameters (the verifier builds the circuit from them, as a
+/// key's leaf) and every leaf's proof, each checked natively under the
+/// challenges of the leaves' words. One proof per leaf, so not succinct;
+/// meant for a cone of a leaf or two.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct LeanFlat {
+    pub params: LeanKeyParams,
+    pub leaves: Vec<LeanFlatLeaf>,
+}
+
+/// Format 3: segments only.
+#[derive(Serialize, Deserialize)]
+struct LeanBundleV3 {
+    statement: LeanStatementWire,
+    vks: Vec<[u8; 32]>,
+    segments: Vec<LeanSegmentProof>,
+}
+
+const BUNDLE_MAGIC: &[u8; 16] = b"cas-lean-bundle4";
+const BUNDLE_MAGIC_V3: &[u8; 16] = b"cas-lean-bundle3";
 const BUNDLE_MAGIC_V1: &[u8; 16] = b"cas-lean-bundle1";
 
 impl LeanBundle {
+    /// Format 3 when the cone was proved in segments (the bytes of
+    /// earlier bundles), format 4 when flat.
     pub fn to_bytes(&self) -> Vec<u8> {
+        if self.flat.is_none() {
+            let mut out = BUNDLE_MAGIC_V3.to_vec();
+            let v3 = LeanBundleV3 {
+                statement: self.statement.clone(),
+                vks: self.vks.clone(),
+                segments: self.segments.clone(),
+            };
+            bincode::serialize_into(&mut out, &v3).expect("a bundle serializes");
+            return out;
+        }
         let mut out = BUNDLE_MAGIC.to_vec();
         bincode::serialize_into(&mut out, self).expect("a bundle serializes");
         out
@@ -281,6 +327,17 @@ impl LeanBundle {
                 },
                 vks: v.vks,
                 segments: v.segments,
+                flat: None,
+            });
+        }
+        if let Some(body) = b.strip_prefix(BUNDLE_MAGIC_V3.as_slice()) {
+            let v: LeanBundleV3 =
+                bincode::deserialize(body).map_err(|e| format!("the bundle does not decode: {e}"))?;
+            return Ok(LeanBundle {
+                statement: v.statement,
+                vks: v.vks,
+                segments: v.segments,
+                flat: None,
             });
         }
         let body = b
@@ -559,6 +616,20 @@ fn under_envelope<T>(vk: &LeanVk, f: impl FnOnce() -> Result<T, String>) -> Resu
 pub fn verify_lean_bundle(bundle: &LeanBundle, keys: &[LeanVk]) -> Result<LeanVerified, String> {
     let t = std::time::Instant::now();
     let statement = &bundle.statement.statement();
+    if let Some(flat) = &bundle.flat {
+        if !bundle.segments.is_empty() || !bundle.vks.is_empty() {
+            return Err("a flat bundle has no segments and no keys".into());
+        }
+        let root = verify_flat(statement, flat)?;
+        return Ok(LeanVerified {
+            statement: bundle.statement.digest(),
+            vks: Vec::new(),
+            segments: 0,
+            leaves: flat.leaves.len() as u64,
+            challenge_root: root,
+            verify_ms: t.elapsed().as_secs_f64() * 1e3,
+        });
+    }
     if bundle.segments.is_empty() {
         return Err("no segments".into());
     }
@@ -625,4 +696,68 @@ pub fn verify_lean_bundle(bundle: &LeanBundle, keys: &[LeanVk]) -> Result<LeanVe
 
 fn hex(b: &[u8]) -> String {
     b.iter().map(|x| format!("{x:02x}")).collect()
+}
+
+/// A flat proof: every leaf verified natively against the leaf circuit its
+/// parameters make, under the challenges of [`lean_flat_root`] of the
+/// leaves' words (each its publics and commitment cap), and the bus over
+/// all leaves balanced against the statement. The challenge root.
+fn verify_flat(statement: &LeanStatement, f: &LeanFlat) -> Result<[u8; 32], String> {
+    use crate::lean_rows::{LeanCircuit, Profile, Rows, Side, leaf, set_mult_bits};
+    let p = &f.params;
+    if f.leaves.is_empty() {
+        return Err("a flat proof of no leaves".into());
+    }
+    if p.slots.is_empty() {
+        return Err("a flat proof's leaf has no slots".into());
+    }
+    let words: Vec<[u8; 32]> = f
+        .leaves
+        .iter()
+        .map(|l| lean_leaf_word(&l.public, &l.commitment.cap))
+        .collect();
+    let root = lean_flat_root(&words);
+    let ch = crate::lean_rows::shared_challenges_from_root(&root);
+    set_mult_bits(Some(p.mult_bits.clone()));
+    let out = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<bool, String> {
+        let (proto, _) = LeanCircuit::build_side(
+            &Rows::default(),
+            &Rows::default(),
+            Side::Batch,
+            1 << 20,
+            &std::collections::HashMap::new(),
+        )?;
+        let n_tables = proto.mult_bits().len();
+        if let Some(&s) = p.slots.iter().find(|&&s| s >= n_tables) {
+            return Err(format!("a slot names table {s} of {n_tables}"));
+        }
+        let profile = Profile {
+            nu: p.nu,
+            slots: p.slots.clone(),
+        };
+        let empty = vec![None; p.slots.len()];
+        let (mut send, mut recv) = (F128::ONE, F128::ONE);
+        for (i, l) in f.leaves.iter().enumerate() {
+            let piece = leaf(&proto, &profile, &empty, i)?;
+            piece
+                .verify_with_public(
+                    Some(&ch),
+                    &(i as u64).to_le_bytes(),
+                    &l.public,
+                    &l.commitment,
+                    &l.proof,
+                )
+                .map_err(|e| format!("leaf {i} does not verify: {e:?}"))?;
+            let g = &l.proof.wiring.bus.as_ref().ok_or(format!("leaf {i} has no bus"))?.gkr;
+            send *= g.top_lhs;
+            recv *= g.top_rhs;
+        }
+        bus_balanced(&ch, send, recv, statement)
+    }))
+    .unwrap_or_else(|_| Err("the flat proof made the checker panic".into()));
+    set_mult_bits(None);
+    if !out? {
+        return Err("the shared bus does not balance against the statement".into());
+    }
+    Ok(root)
 }

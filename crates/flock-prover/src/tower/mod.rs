@@ -45,7 +45,8 @@ pub use crate::tower::lean_tower::{
     LeanEnvelope, LeanSegmentOut, LeanStatement, LeanTowerReport, SegmentClaim, leaf_word,
     lean_segment_root, lean_segments_root, prove_lean_segment, prove_lean_segment_keyed,
     prove_lean_tower, regenerate_lean_vk,
-    prove_lean_tower_streaming, prove_root_key_batch, segments_balanced,
+    prove_lean_tower_streaming, prove_root_key_batch, segments_balanced, lean_flat_root,
+    prove_lean_flat,
 };
 pub use crate::tower::{
     chain::{ChainOnlineMs, ChainProof, build_chain_proof},
